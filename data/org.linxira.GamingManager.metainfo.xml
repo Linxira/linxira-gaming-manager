@@ -11,8 +11,8 @@
     <p>Library, launch, and backup operations run as the signed-in user. Gaming setup requests administrator authorization only for the fixed catalog-bound Linxira Components transaction.</p>
   </description>
   <url type="homepage">https://linxira.github.io/</url>
-  <url type="vcs-browser">https://github.com/Linxira-OS/linxira-gaming-manager</url>
-  <url type="bugtracker">https://github.com/Linxira-OS/linxira-gaming-manager/issues</url>
+  <url type="vcs-browser">https://github.com/Linxira/linxira-gaming-manager</url>
+  <url type="bugtracker">https://github.com/Linxira/linxira-gaming-manager/issues</url>
   <url type="help">https://linxira.github.io/linxira-wiki/</url>
   <developer id="org.linxira">
     <name>Linxira OS</name>

@@ -13,8 +13,8 @@ authors = [{name = "Linxira OS contributors"}]
 
 [project.urls]
 Homepage = "https://linxira.github.io/"
-Repository = "https://github.com/Linxira-OS/linxira-gaming-manager"
-Issues = "https://github.com/Linxira-OS/linxira-gaming-manager/issues"
+Repository = "https://github.com/Linxira/linxira-gaming-manager"
+Issues = "https://github.com/Linxira/linxira-gaming-manager/issues"
 Documentation = "https://linxira.github.io/linxira-wiki/"
 
 [project.scripts]
