@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QVBoxLayout, QW
 
 
 APP_NAME = "Linxira Gaming Manager"
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.4.0"
 HOMEPAGE_URL = "https://linxira.github.io/"
 REPOSITORY_URL = "https://github.com/Linxira/linxira-gaming-manager"
 ISSUES_URL = f"{REPOSITORY_URL}/issues"

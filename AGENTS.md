@@ -37,7 +37,7 @@ CI(`.github/workflows/ci.yml`,Python 3.13)即跑上述两条。
 
 ## 版本与发布
 
-- 版本唯一来源是根目录 `VERSION`(当前 0.3.2);`pyproject.toml` version 必须同步。
+- 版本唯一来源是根目录 `VERSION`(当前 0.4.0);`pyproject.toml` version 必须同步。
 - CLI 入口:`linxira-gaming-manager = linxira_gaming_manager.app:main`、`linxira-android = linxira_gaming_manager.android_cli:main`(依赖 `PySide6`、`vdf`,Python ≥ 3.11)。
 - 提交 `VERSION` 变更即触发 `.github/workflows/release.yml` 走全自动发布链。**禁止手工 bump**。
 
