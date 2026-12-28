@@ -17,8 +17,9 @@ only the fixed `waydroid init -s VANILLA` and container service commands after
 explicit user confirmation and administrator authorization.
 
 Imported games use stable IDs, per-game managed prefixes, an environment
-allowlist, and a fixed UMU or Wine runner. Only `.exe` payloads are accepted;
-launch status and logs remain visible until the process exits.
+allowlist, a fixed UMU or Wine runner, optional per-game launch arguments, and
+fixed GameMode / MangoHud / Gamescope wrapper flags. Only `.exe` payloads are
+accepted; launch status and logs remain visible until the process exits.
 
 State is stored in
 `${XDG_DATA_HOME:-$HOME/.local/share}/linxira/gaming-manager/state.db`.

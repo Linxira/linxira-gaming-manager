@@ -33,8 +33,7 @@ CI(`.github/workflows/ci.yml`,Python 3.13)即跑上述两条。
 ## 运行事实与数据
 
 - 状态库:`${XDG_DATA_HOME:-$HOME/.local/share}/linxira/gaming-manager/state.db`。
-- 导入游戏使用稳定 ID、每游戏受管 prefix、环境变量白名单,以及固定的 UMU 或 Wine runner;**仅接受 `.exe`**;启动状态与日志在进程退出前保持可见。
-- 备份使用用户选定的既有 restic 仓库与密码文件;**密码内容绝不由 Gaming Manager 存储**。
+- 导入游戏使用稳定 ID、每游戏受管 prefix、环境变量白名单,以及固定的 UMU 或 Wine runner;**仅接受 `.exe`**;支持每游戏启动参数与固定 GameMode / MangoHud / Gamescope 包装开关;启动状态与日志在进程退出前保持可见。`bundle-gaming-setup` 同时安装 `restic`,备份使用用户选定的既有 restic 仓库与密码文件;**密码内容绝不由 Gaming Manager 存储**。
 
 ## 版本与发布
 

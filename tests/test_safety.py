@@ -77,6 +77,85 @@ class SafetyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "symlink"):
                     launch_spec({**base, "id": game_id})
 
+    def test_imported_game_wraps_fixed_game_mode_mangohud_and_gamescope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "game.exe"
+            executable.write_bytes(b"MZ")
+            runner = root / "umu-run"
+            runner.write_text("runner", encoding="utf-8")
+            wrappers = {}
+            for name in ("gamemoderun", "mangohud", "gamescope"):
+                path = root / name
+                path.write_text(name, encoding="utf-8")
+                wrappers[name] = path
+            with mock.patch.dict("os.environ", {
+                "XDG_DATA_HOME": str(root / "data"),
+                "HOME": str(root),
+                "DISPLAY": ":0",
+                "LD_PRELOAD": "/untrusted.so",
+            }, clear=True), mock.patch.dict(
+                "linxira_gaming_manager.launch.RUNNER_PATHS", {"umu": runner}
+            ), mock.patch.dict(
+                "linxira_gaming_manager.launch.WRAPPER_PATHS", {
+                    "gamemode": wrappers["gamemoderun"],
+                    "mangohud": wrappers["mangohud"],
+                    "gamescope": wrappers["gamescope"],
+                }
+            ):
+                game_id = str(uuid.uuid4())
+                game = {
+                    "id": game_id, "source": "imported", "runner": "umu",
+                    "executable": str(executable),
+                    "prefix_path": str(root / f"data/linxira/gaming-manager/games/{game_id}/prefix"),
+                    "launch_args": '["--safe"]',
+                    "gamemode": 1, "mangohud": 1, "gamescope": 1,
+                }
+                spec = launch_spec(game)
+        self.assertEqual(spec.program, str(wrappers["gamescope"]))
+        self.assertEqual(
+            spec.arguments,
+            (
+                "-f", "--",
+                str(wrappers["gamemoderun"]),
+                str(wrappers["mangohud"]),
+                str(runner),
+                str(executable),
+                "--safe",
+            ),
+        )
+        self.assertNotIn("LD_PRELOAD", spec.environment)
+        self.assertEqual(spec.environment["PATH"], "/usr/bin")
+
+    def test_missing_launch_wrapper_is_reported_and_steam_ignores_import_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "game.exe"
+            executable.write_bytes(b"MZ")
+            runner = root / "wine"
+            runner.write_text("runner", encoding="utf-8")
+            missing = root / "missing"
+            game_id = str(uuid.uuid4())
+            game = {
+                "id": game_id, "source": "imported", "runner": "wine",
+                "executable": str(executable),
+                "prefix_path": str(root / f"data/linxira/gaming-manager/games/{game_id}/prefix"),
+                "launch_args": "[]", "gamemode": 1,
+            }
+            with mock.patch.dict("os.environ", {"XDG_DATA_HOME": str(root / "data")}, clear=True), \
+                 mock.patch.dict("linxira_gaming_manager.launch.RUNNER_PATHS", {"wine": runner}), \
+                 mock.patch.dict("linxira_gaming_manager.launch.WRAPPER_PATHS", {"gamemode": missing}):
+                with self.assertRaisesRegex(FileNotFoundError, "Launch wrapper"):
+                    launch_spec(game)
+                with self.assertRaisesRegex(ValueError, "Invalid launch option"):
+                    launch_spec({**game, "gamemode": "1"})
+        with mock.patch("pathlib.Path.is_file", return_value=True):
+            executable, arguments = launch_command({
+                "source": "steam", "external_id": "42", "mangohud": 1, "gamescope": 1
+            })
+        self.assertEqual(arguments, ["steam://rungameid/42"])
+        self.assertEqual(Path(executable).parts[-3:], ("usr", "bin", "steam"))
+
     def test_backup_password_is_passed_by_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

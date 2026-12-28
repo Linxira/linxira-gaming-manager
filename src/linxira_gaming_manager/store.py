@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS games (
     prefix_path TEXT,
     launch_args TEXT NOT NULL DEFAULT '[]',
     runner TEXT NOT NULL DEFAULT 'auto',
+    gamemode INTEGER NOT NULL DEFAULT 0,
+    mangohud INTEGER NOT NULL DEFAULT 0,
+    gamescope INTEGER NOT NULL DEFAULT 0,
     UNIQUE(source, external_id)
 );
 CREATE TABLE IF NOT EXISTS activity (
@@ -42,7 +45,12 @@ class Store:
         columns = {row[1] for row in self.connection.execute("PRAGMA table_info(games)")}
         if "runner" not in columns:
             self.connection.execute("ALTER TABLE games ADD COLUMN runner TEXT NOT NULL DEFAULT 'auto'")
-            self.connection.commit()
+        for column in ("gamemode", "mangohud", "gamescope"):
+            if column not in columns:
+                self.connection.execute(
+                    f"ALTER TABLE games ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+                )
+        self.connection.commit()
 
     def close(self):
         self.connection.close()
@@ -110,6 +118,51 @@ class Store:
         )
         self.connection.commit()
         return game_id
+
+    def launch_options(self, game_id):
+        row = self.connection.execute(
+            "SELECT launch_args, runner, gamemode, mangohud, gamescope FROM games WHERE id = ?",
+            (game_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Unknown game ID")
+        return dict(row)
+
+    def update_launch_options(
+        self, game_id, *, launch_args=None, gamemode=None, mangohud=None, gamescope=None
+    ):
+        if self.connection.execute("SELECT 1 FROM games WHERE id = ?", (game_id,)).fetchone() is None:
+            raise ValueError("Unknown game ID")
+        updates = {}
+        if launch_args is not None:
+            if not isinstance(launch_args, list) or len(launch_args) > 64:
+                raise ValueError("Invalid launch arguments")
+            for argument in launch_args:
+                if (
+                    not isinstance(argument, str)
+                    or len(argument) > 4096
+                    or "\x00" in argument
+                ):
+                    raise ValueError("Invalid launch arguments")
+            updates["launch_args"] = json.dumps(launch_args, ensure_ascii=False)
+        for key, value in (
+            ("gamemode", gamemode),
+            ("mangohud", mangohud),
+            ("gamescope", gamescope),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, bool):
+                raise ValueError(f"Invalid launch option: {key}")
+            updates[key] = int(value)
+        if updates:
+            assignments = ", ".join(f"{column} = ?" for column in updates)
+            self.connection.execute(
+                f"UPDATE games SET {assignments} WHERE id = ?",
+                (*updates.values(), game_id),
+            )
+            self.connection.commit()
+        return self.launch_options(game_id)
 
     def record(self, kind, subject, status, detail=""):
         self.connection.execute(

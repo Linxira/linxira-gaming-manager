@@ -1,6 +1,8 @@
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+import shlex
 import shutil
 import sys
 
@@ -8,6 +10,9 @@ from PySide6.QtCore import QProcess, QProcessEnvironment, QThread, Qt, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -168,9 +173,12 @@ class GamingWindow(QMainWindow):
         self.library.verticalHeader().setVisible(False)
         layout.addWidget(self.library)
         row = QHBoxLayout()
+        options = QPushButton("Launch options...")
+        options.clicked.connect(self.edit_launch_options)
         launch = QPushButton(QIcon.fromTheme("media-playback-start"), "Launch")
         launch.clicked.connect(self.launch_selected)
         row.addStretch()
+        row.addWidget(options)
         row.addWidget(launch)
         layout.addLayout(row)
         return page
@@ -398,7 +406,7 @@ class GamingWindow(QMainWindow):
         self.library.setRowCount(len(self.games))
         for row, game in enumerate(self.games):
             for column, value in enumerate((
-                game["name"], game["source"], game.get("runner") or "auto",
+                game["name"], game["source"], self._launch_mode_label(game),
                 game["install_path"], game.get("prefix_path") or "-"
             )):
                 self.library.setItem(row, column, QTableWidgetItem(value))
@@ -428,6 +436,76 @@ class GamingWindow(QMainWindow):
     def selected_game(self):
         row = self.library.currentRow()
         return self.games[row] if 0 <= row < len(self.games) else None
+
+    def _launch_mode_label(self, game):
+        label = game.get("runner") or "auto"
+        if game.get("source") != "imported":
+            return label
+        extras = [
+            name for key, name in (
+                ("gamemode", "GameMode"),
+                ("mangohud", "MangoHud"),
+                ("gamescope", "Gamescope"),
+            )
+            if game.get(key)
+        ]
+        return f"{label} + " + " + ".join(extras) if extras else label
+
+    def edit_launch_options(self):
+        game = self.selected_game()
+        if not game:
+            return
+        if game.get("source") != "imported":
+            QMessageBox.information(
+                self,
+                "Launch options",
+                "Steam launch options are managed inside Steam itself.",
+            )
+            return
+        try:
+            existing = json.loads(game.get("launch_args") or "[]")
+            if not isinstance(existing, list):
+                existing = []
+        except json.JSONDecodeError:
+            existing = []
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Launch options — {game['name']}")
+        form = QFormLayout(dialog)
+        arguments_field = QLineEdit(shlex.join(str(item) for item in existing))
+        arguments_field.setPlaceholderText("Optional arguments, for example: -windowed -screen-width 1920")
+        gamemode = QCheckBox("GameMode (gamemoderun)")
+        gamemode.setChecked(bool(game.get("gamemode")))
+        mangohud = QCheckBox("MangoHud overlay")
+        mangohud.setChecked(bool(game.get("mangohud")))
+        gamescope = QCheckBox("Gamescope fullscreen wrapper")
+        gamescope.setChecked(bool(game.get("gamescope")))
+        form.addRow("Launch arguments", arguments_field)
+        form.addRow("", gamemode)
+        form.addRow("", mangohud)
+        form.addRow("", gamescope)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            arguments = shlex.split(arguments_field.text())
+            if any("\x00" in item for item in arguments):
+                raise ValueError("Launch arguments contain invalid characters")
+            self.store.update_launch_options(
+                game["id"],
+                launch_args=arguments,
+                gamemode=gamemode.isChecked(),
+                mangohud=mangohud.isChecked(),
+                gamescope=gamescope.isChecked(),
+            )
+        except ValueError as error:
+            QMessageBox.warning(self, "Launch options", str(error))
+            return
+        self.refresh_library()
 
     def launch_selected(self):
         game = self.selected_game()

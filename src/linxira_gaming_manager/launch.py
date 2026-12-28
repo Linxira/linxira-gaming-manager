@@ -28,6 +28,11 @@ RUNNER_PATHS = {
     "umu": Path("/usr/bin/umu-run"),
     "wine": Path("/usr/bin/wine"),
 }
+WRAPPER_PATHS = {
+    "gamemode": Path("/usr/bin/gamemoderun"),
+    "mangohud": Path("/usr/bin/mangohud"),
+    "gamescope": Path("/usr/bin/gamescope"),
+}
 
 
 def _environment(prefix, runner, source=None):
@@ -52,6 +57,30 @@ def _arguments(game):
     ):
         raise ValueError("Invalid launch arguments")
     return arguments
+
+
+def _enabled(game, key):
+    value = game.get(key, False)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in {0, 1}:
+        return bool(value)
+    raise ValueError(f"Invalid launch option: {key}")
+
+
+def _wrap_imported_command(game, program, arguments):
+    command = [str(program), *arguments]
+    for key in ("mangohud", "gamemode", "gamescope"):
+        if not _enabled(game, key):
+            continue
+        wrapper = WRAPPER_PATHS[key]
+        if not wrapper.is_file():
+            raise FileNotFoundError(f"Launch wrapper is not installed: {wrapper.name}")
+        if key in {"mangohud", "gamemode"}:
+            command = [str(wrapper), *command]
+        else:
+            command = [str(wrapper), "-f", "--", *command]
+    return command
 
 
 def launch_spec(game, environment=None):
@@ -85,9 +114,10 @@ def launch_spec(game, environment=None):
     if not program.is_file():
         raise FileNotFoundError(f"Compatibility runner is not installed: {program.name}")
     arguments = (str(executable), *_arguments(game))
+    command = _wrap_imported_command(game, program, arguments)
     return LaunchSpec(
-        str(program),
-        arguments,
+        command[0],
+        tuple(command[1:]),
         _environment(prefix, runner, environment),
         str(executable.parent),
     )
