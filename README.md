@@ -1,7 +1,7 @@
 # Linxira Gaming Manager
 
 Linxira Gaming Manager is a user-level library and compatibility workspace for
-Linxira OS. It discovers Steam libraries, imports non-Steam executables,
+Linxira. It discovers Steam libraries, imports non-Steam executables,
 launches games with fixed argument arrays, detects installed compatibility
 tools, creates explicit restic backups, deploys the reviewed gaming environment
 through a catalog-bound plan and confirmation, and exposes an Android runtime
