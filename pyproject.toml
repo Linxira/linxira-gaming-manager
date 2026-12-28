@@ -19,6 +19,7 @@ Documentation = "https://linxira.github.io/linxira-wiki/"
 
 [project.scripts]
 linxira-gaming-manager = "linxira_gaming_manager.app:main"
+linxira-android = "linxira_gaming_manager.android_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

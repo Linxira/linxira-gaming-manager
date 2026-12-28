@@ -9,6 +9,7 @@ from linxira_gaming_manager.setup import (
     SetupTransaction,
     apply_setup,
     discard_setup,
+    plan_android_setup,
     plan_setup,
 )
 try:
@@ -41,6 +42,34 @@ class GamingSetupTests(unittest.TestCase):
             self.assertNotIn("--application", commands[0])
             self.assertNotIn("--profile", commands[0])
             self.assertEqual(transaction.plan["directPackageTargets"], ["gamemode", "steam"])
+        finally:
+            discard_setup(transaction)
+
+    def test_android_setup_requests_only_fixed_android_bundle_without_license_flag(self):
+        commands = []
+
+        def run(command, timeout=None):
+            commands.append(command)
+            output = Path(command[command.index("--output-dir") + 1])
+            (output / "request-plan.json").write_text(json.dumps({
+                "directPackageTargets": ["waydroid", "android-tools", "scrcpy"],
+            }), encoding="utf-8")
+            return ""
+
+        with mock.patch("linxira_gaming_manager.setup._trusted_executable", return_value="/usr/bin/linxira-components"), \
+             mock.patch("linxira_gaming_manager.setup._run", side_effect=run):
+            transaction = plan_android_setup(Path("/catalog.json"))
+        try:
+            self.assertEqual(commands[0][0:2], ["/usr/bin/linxira-components", "plan"])
+            self.assertEqual(
+                commands[0][commands[0].index("--bundle") + 1],
+                "bundle-android-runtime",
+            )
+            self.assertNotIn("--accept-license", commands[0])
+            self.assertEqual(
+                transaction.plan["directPackageTargets"],
+                ["waydroid", "android-tools", "scrcpy"],
+            )
         finally:
             discard_setup(transaction)
 

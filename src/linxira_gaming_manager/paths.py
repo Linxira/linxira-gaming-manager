@@ -78,4 +78,5 @@ def steam_roots():
         data_home() / "Steam",
         Path.home() / ".steam/steam",
         Path.home() / ".local/share/Steam",
+        Path.home() / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
     ]

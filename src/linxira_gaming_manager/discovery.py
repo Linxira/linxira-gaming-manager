@@ -44,8 +44,15 @@ def discover_steam(roots):
             try:
                 state = _load_vdf(manifest).get("AppState", {})
                 app_id = str(state["appid"])
+                if not app_id.isdigit():
+                    continue
+                state_flags = state.get("StateFlags")
+                if state_flags is not None and (int(str(state_flags)) & 4) == 0:
+                    continue
                 name = str(state["name"])
                 install_dir = steamapps / "common" / str(state["installdir"])
+                if not install_dir.is_dir():
+                    continue
             except (OSError, ValueError, TypeError, KeyError):
                 continue
             games.append({

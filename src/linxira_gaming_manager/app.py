@@ -1,6 +1,7 @@
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
 import sys
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QThread, Qt, Signal
@@ -25,6 +26,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .android import (
+    ANDROID_BUNDLE,
+    full_status,
+    provision_android,
+    waydroid_session_commands,
+)
 from .backup import backup_command
 from .about import show_about
 from .discovery import discover_steam
@@ -33,7 +40,10 @@ from .paths import (
     data_home, ensure_private_directory, game_log_path, game_prefix_path,
     state_home, state_path, steam_roots,
 )
-from .setup import SetupTransaction, apply_setup, discard_setup, plan_setup
+from .setup import (
+    BUNDLE_LICENSES, GAMING_BUNDLE, SetupTransaction, apply_setup,
+    discard_setup, plan_bundle,
+)
 from .store import Store
 
 
@@ -41,9 +51,25 @@ class SetupPlanThread(QThread):
     succeeded = Signal(object)
     failed = Signal(str)
 
+    def __init__(self, bundle_id=GAMING_BUNDLE, accept_license_ids=(), parent=None):
+        super().__init__(parent)
+        self.bundle_id = bundle_id
+        self.accept_license_ids = tuple(accept_license_ids)
+
     def run(self):
         try:
-            self.succeeded.emit(plan_setup())
+            self.succeeded.emit(plan_bundle(self.bundle_id, self.accept_license_ids))
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
+class AndroidInitThread(QThread):
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.succeeded.emit(provision_android())
         except Exception as error:
             self.failed.emit(str(error))
 
@@ -70,6 +96,9 @@ class GamingWindow(QMainWindow):
         self.games = []
         self.setup_plan_worker = None
         self.setup_apply_worker = None
+        self.android_init_worker = None
+        self.android_status = None
+        self._setup_kind = "gaming"
         self.game_processes = {}
         self.process_buffers = {}
         self._backup_process = None
@@ -81,7 +110,9 @@ class GamingWindow(QMainWindow):
         self.refresh_library()
 
     def closeEvent(self, event):
-        workers = (self.setup_plan_worker, self.setup_apply_worker)
+        workers = (
+            self.setup_plan_worker, self.setup_apply_worker, self.android_init_worker
+        )
         if (
             self.game_processes
             or self._backup_process is not None
@@ -114,8 +145,12 @@ class GamingWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.addTab(self._library_tab(), QIcon.fromTheme("applications-games"), "Library")
         tabs.addTab(self._compatibility_tab(), QIcon.fromTheme("applications-engineering"), "Compatibility")
+        self.android_tab_index = tabs.addTab(
+            self._android_tab(), QIcon.fromTheme("phone"), "Android"
+        )
         tabs.addTab(self._backups_tab(), QIcon.fromTheme("document-save"), "Backups")
         tabs.addTab(self._activity_tab(), QIcon.fromTheme("view-history"), "Activity")
+        tabs.currentChanged.connect(self._tab_changed)
         self.setCentralWidget(tabs)
 
     def _library_tab(self):
@@ -139,6 +174,157 @@ class GamingWindow(QMainWindow):
         row.addWidget(launch)
         layout.addLayout(row)
         return page
+
+    def _android_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        intro = QLabel(
+            "Waydroid Android runtime and fixed-operation ADB control for daily apps and "
+            "accessibility automation. Requires a Wayland session, binder kernel support and "
+            "PulseAudio/PipeWire audio compatibility."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self.android_table = QTableWidget(0, 2)
+        self.android_table.setHorizontalHeaderLabels(["Item", "Status"])
+        self.android_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.android_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.android_table.verticalHeader().setVisible(False)
+        layout.addWidget(self.android_table, 1)
+        self.android_summary = QLabel("Select Refresh to inspect the Android environment")
+        self.android_summary.setWordWrap(True)
+        layout.addWidget(self.android_summary)
+        controls = QHBoxLayout()
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.refresh_android)
+        install = QPushButton("Install Android packages")
+        install.clicked.connect(self.plan_android_setup)
+        initialize = QPushButton("Initialize Android")
+        initialize.clicked.connect(self.initialize_android)
+        session = QPushButton("Start session")
+        session.clicked.connect(lambda: self._start_waydroid_action("session"))
+        show_ui = QPushButton("Open Android UI")
+        show_ui.clicked.connect(lambda: self._start_waydroid_action("ui"))
+        controls.addWidget(refresh)
+        controls.addWidget(install)
+        controls.addWidget(initialize)
+        controls.addWidget(session)
+        controls.addWidget(show_ui)
+        controls.addStretch()
+        layout.addLayout(controls)
+        return page
+
+    def _tab_changed(self, index):
+        if index == getattr(self, "android_tab_index", -1):
+            self.refresh_android()
+
+    def _flatten_android_status(self, prefix, value, rows):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                path = f"{prefix}.{key}" if prefix else str(key)
+                self._flatten_android_status(path, child, rows)
+            return
+        if isinstance(value, (list, tuple)):
+            rendered = ", ".join(str(item) for item in value) if value else "-"
+        elif isinstance(value, bool):
+            rendered = "yes" if value else "no"
+        elif value is None:
+            rendered = "-"
+        else:
+            rendered = str(value)
+        rows.append((prefix or "value", rendered))
+
+    def refresh_android(self):
+        status = full_status()
+        self.android_status = status
+        rows = []
+        self._flatten_android_status("", status, rows)
+        self.android_table.setRowCount(len(rows))
+        for index, (item, value) in enumerate(rows):
+            self.android_table.setItem(index, 0, QTableWidgetItem(item))
+            self.android_table.setItem(index, 1, QTableWidgetItem(value))
+        host = status.get("host", {})
+        if host.get("waydroid_ready"):
+            self.android_summary.setText("Waydroid host requirements are satisfied")
+        else:
+            missing = host.get("missing_for_waydroid", [])
+            self.android_summary.setText(
+                "Missing Android requirements: " + (", ".join(missing) if missing else "unknown")
+            )
+
+    def plan_android_setup(self):
+        answer = QMessageBox.question(
+            self,
+            "Install Android runtime packages",
+            "This installs the official Arch Waydroid package, android-tools (adb) and scrcpy "
+            "through the catalog-bound Linxira Components transaction.\n\n"
+            "Android images are initialized separately after this package installation.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._setup_kind = "android"
+        self.android_summary.setText("Creating an immutable Android runtime plan")
+        if hasattr(self, "setup_button"):
+            self.setup_button.setEnabled(False)
+        self.setup_plan_worker = SetupPlanThread(
+            ANDROID_BUNDLE, BUNDLE_LICENSES[ANDROID_BUNDLE], self
+        )
+        self.setup_plan_worker.succeeded.connect(self._gaming_plan_ready)
+        self.setup_plan_worker.failed.connect(self._gaming_setup_failed)
+        self.setup_plan_worker.finished.connect(self._setup_plan_finished)
+        self.setup_plan_worker.start()
+
+    def initialize_android(self):
+        answer = QMessageBox.question(
+            self,
+            "Initialize Android runtime",
+            "This downloads the LineageOS VANILLA Android image and enables the Waydroid "
+            "container service. Administrator authorization is required for initialization.\n\n"
+            "Continuing starts the fixed Waydroid initialization workflow.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.android_summary.setText("Initializing Waydroid Android image and container")
+        self.android_init_worker = AndroidInitThread(self)
+        self.android_init_worker.succeeded.connect(self._android_init_finished)
+        self.android_init_worker.failed.connect(self._android_init_failed)
+        self.android_init_worker.finished.connect(self._android_init_done)
+        self.android_init_worker.start()
+
+    def _android_init_finished(self, output):
+        self.android_summary.setText("Android runtime initialized")
+        self.refresh_android()
+        QMessageBox.information(
+            self, "Android runtime", output or "Waydroid Android runtime initialized."
+        )
+
+    def _android_init_failed(self, message):
+        self.android_summary.setText("Android initialization failed")
+        self.refresh_android()
+        QMessageBox.warning(self, "Android runtime", message)
+
+    def _android_init_done(self):
+        self.android_init_worker.deleteLater()
+        self.android_init_worker = None
+
+    def _start_waydroid_action(self, action):
+        command = waydroid_session_commands().get(action)
+        if not command:
+            return
+        executable = shutil.which("waydroid") or command[0]
+        if not Path(executable).is_file():
+            QMessageBox.warning(self, "Android runtime", "Waydroid is not installed.")
+            return
+        started = QProcess.startDetached(executable, list(command[1:]))
+        if not started:
+            QMessageBox.warning(self, "Android runtime", "Failed to start Waydroid.")
+            return
+        self.android_summary.setText(f"Waydroid {action} action started")
+        self.refresh_android()
 
     def _compatibility_tab(self):
         page = QWidget()
@@ -368,9 +554,12 @@ class GamingWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        self._setup_kind = "gaming"
         self.setup_button.setEnabled(False)
         self.setup_status.setText("Creating an immutable gaming setup plan")
-        self.setup_plan_worker = SetupPlanThread(self)
+        self.setup_plan_worker = SetupPlanThread(
+            GAMING_BUNDLE, BUNDLE_LICENSES[GAMING_BUNDLE], self
+        )
         self.setup_plan_worker.succeeded.connect(self._gaming_plan_ready)
         self.setup_plan_worker.failed.connect(self._gaming_setup_failed)
         self.setup_plan_worker.finished.connect(self._setup_plan_finished)
@@ -378,9 +567,11 @@ class GamingWindow(QMainWindow):
 
     def _gaming_plan_ready(self, transaction: SetupTransaction):
         targets = transaction.plan["directPackageTargets"]
+        kind = getattr(self, "_setup_kind", "gaming")
+        title = "Confirm Android runtime plan" if kind == "android" else "Confirm gaming setup plan"
         answer = QMessageBox.question(
             self,
-            "Confirm gaming setup plan",
+            title,
             "Administrator authorization will install these fixed package targets:\n\n"
             + "\n".join(targets),
             QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
@@ -389,9 +580,15 @@ class GamingWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Ok:
             discard_setup(transaction)
             self.setup_button.setEnabled(True)
-            self.setup_status.setText("Gaming setup cancelled")
+            if kind == "android":
+                self.android_summary.setText("Android runtime installation cancelled")
+            else:
+                self.setup_status.setText("Gaming setup cancelled")
             return
-        self.setup_status.setText("Installing the confirmed gaming environment")
+        if kind == "android":
+            self.android_summary.setText("Installing the confirmed Android runtime packages")
+        else:
+            self.setup_status.setText("Installing the confirmed gaming environment")
         self.setup_apply_worker = SetupApplyThread(transaction, self)
         self.setup_apply_worker.succeeded.connect(self._gaming_setup_finished)
         self.setup_apply_worker.failed.connect(self._gaming_setup_failed)
@@ -400,8 +597,13 @@ class GamingWindow(QMainWindow):
 
     def _gaming_setup_finished(self, output):
         self.setup_button.setEnabled(True)
-        self.setup_status.setText("Gaming environment installed")
-        self.store.record("setup", "gaming environment", "succeeded")
+        kind = getattr(self, "_setup_kind", "gaming")
+        if kind == "android":
+            self.android_summary.setText("Android runtime packages installed")
+            self.refresh_android()
+        else:
+            self.setup_status.setText("Gaming environment installed")
+        self.store.record("setup", "android runtime" if kind == "android" else "gaming environment", "succeeded")
         self.refresh_tools()
         self.refresh_library()
         self.refresh_activity()
@@ -409,8 +611,12 @@ class GamingWindow(QMainWindow):
 
     def _gaming_setup_failed(self, message):
         self.setup_button.setEnabled(True)
-        self.setup_status.setText("Gaming setup failed")
-        self.store.record("setup", "gaming environment", "failed")
+        kind = getattr(self, "_setup_kind", "gaming")
+        if kind == "android":
+            self.android_summary.setText("Android runtime installation failed")
+        else:
+            self.setup_status.setText("Gaming setup failed")
+        self.store.record("setup", "android runtime" if kind == "android" else "gaming environment", "failed")
         self.refresh_activity()
         QMessageBox.warning(self, "Gaming setup", message)
 

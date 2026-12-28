@@ -7,8 +7,8 @@
   <project_license>MIT</project_license>
   <launchable type="desktop-id">org.linxira.GamingManager.desktop</launchable>
   <description>
-    <p>Linxira Gaming Manager deploys a reviewed Steam and compatibility environment through an immutable package plan, discovers Steam libraries and imported games, reports installed tools, launches games with fixed argument arrays, and creates explicit restic backups.</p>
-    <p>Library, launch, and backup operations run as the signed-in user. Gaming setup requests administrator authorization only for the fixed catalog-bound Linxira Components transaction.</p>
+    <p>Linxira Gaming Manager deploys a reviewed Steam and compatibility environment through an immutable package plan, discovers Steam libraries and imported games, reports installed tools, launches games with fixed argument arrays, creates explicit restic backups, and manages the Waydroid Android runtime used by Zeta accessibility automation.</p>
+    <p>Library, launch, backup and Android control operations run as the signed-in user. Gaming and Android package setup request administrator authorization only for fixed catalog-bound Linxira Components transactions; Android image initialization uses fixed Waydroid and systemd commands after explicit confirmation.</p>
   </description>
   <url type="homepage">https://linxira.github.io/</url>
   <url type="vcs-browser">https://github.com/Linxira/linxira-gaming-manager</url>

@@ -6,17 +6,19 @@
 
 ## 职责与边界
 
-- **负责**:Steam 库发现、非 Steam 游戏导入、固定 runner 启动、兼容工具检测、restic 备份、`bundle-gaming-setup` 环境部署。
-- **环境部署走共享事务链**:setup 流程只向规范 Catalog 请求 `bundle-gaming-setup`,展示不可变包计划,并通过**与其他 Linxira 软件管理器相同的 `linxira-components` 确认/apply 边界**执行。本仓**从不直接调用包管理器或 shell**;提权只走 `linxira-components` + polkit。
+- **负责**:Steam 库发现、非 Steam 游戏导入、固定 runner 启动、兼容工具检测、restic 备份、`bundle-gaming-setup` / `bundle-android-runtime` 环境部署，以及面向 Zeta 的固定操作 Android 控制接口(`linxira-android`)。
+- **环境部署走共享事务链**:setup 流程只向规范 Catalog 请求固定 bundle,展示不可变包计划,并通过**与其他 Linxira 软件管理器相同的 `linxira-components` 确认/apply 边界**执行。本仓**从不直接调用包管理器或 shell**。
+- **Android 边界**:Waydroid 控制只通过固定参数 ADB/容器接口暴露；不提供任意 Android shell 或任意宿主 root shell。Android 镜像初始化只允许固定的 `waydroid init -s VANILLA` 与容器服务启用命令,必须由用户在 Gaming Manager 中显式确认后经 polkit 提权。
 - **不负责**:事务后端(归 `linxira-components`);catalog 数据(归 `linxira-catalog`)。
 
 ## 目录布局
 
 ```
 src/linxira_gaming_manager/  app.py / discovery.py / launch.py / setup.py
+                             android.py / android_cli.py
                              store.py / backup.py / paths.py / about.py
 data/                        org.linxira.GamingManager.desktop / .metainfo.xml
-tests/                       test_discovery / test_launch(safety) / test_setup / test_store / test_metadata
+tests/                       test_android / test_discovery / test_safety / test_setup / test_store / test_metadata
 ```
 
 ## 本地校验
@@ -36,13 +38,14 @@ CI(`.github/workflows/ci.yml`,Python 3.13)即跑上述两条。
 
 ## 版本与发布
 
-- 版本唯一来源是根目录 `VERSION`(当前 0.3.0);`pyproject.toml` version 必须同步。
-- CLI 入口:`linxira-gaming-manager = linxira_gaming_manager.app:main`(依赖 `PySide6`、`vdf`,Python ≥ 3.11)。
+- 版本唯一来源是根目录 `VERSION`(当前 0.3.2);`pyproject.toml` version 必须同步。
+- CLI 入口:`linxira-gaming-manager = linxira_gaming_manager.app:main`、`linxira-android = linxira_gaming_manager.android_cli:main`(依赖 `PySide6`、`vdf`,Python ≥ 3.11)。
 - 提交 `VERSION` 变更即触发 `.github/workflows/release.yml` 走全自动发布链。**禁止手工 bump**。
 
 ## 禁区
 
 - 不得绕过 `linxira-components` 直接调 pacman/其他包管理器或 shell。
 - 不得引入任意 runner、任意环境变量透传或非 `.exe` 载荷;环境变量只走白名单。
+- 不得提供任意 Android shell、任意宿主 root shell 或绕过固定操作边界的 CLI 子命令。
 - 不得持久化/打印 restic 密码内容或用户凭据。
 - 破坏性操作(删除游戏条目、覆盖备份目标)先确认。

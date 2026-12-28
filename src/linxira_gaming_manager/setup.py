@@ -8,10 +8,16 @@ import subprocess
 import tempfile
 
 
+from .android import ANDROID_BUNDLE
+
 CATALOG_PATH = Path("/usr/share/linxira/catalog/catalog-v3.json")
 COMPONENTS_CLI = Path("/usr/bin/linxira-components")
 PKEXEC = Path("/usr/bin/pkexec")
 GAMING_BUNDLE = "bundle-gaming-setup"
+BUNDLE_LICENSES = {
+    GAMING_BUNDLE: ("steam",),
+    ANDROID_BUNDLE: (),
+}
 
 
 class SetupError(RuntimeError):
@@ -59,24 +65,28 @@ def _document(path: Path, description: str) -> dict[str, object]:
     return value
 
 
-def plan_setup(
+def plan_bundle(
+    bundle_id: str,
+    accept_license_ids: tuple[str, ...] = (),
     catalog_path: Path = CATALOG_PATH,
 ) -> SetupTransaction:
+    if bundle_id not in BUNDLE_LICENSES or tuple(accept_license_ids) != BUNDLE_LICENSES[bundle_id]:
+        raise SetupError("unsupported gaming bundle request")
     resolved = _trusted_executable(COMPONENTS_CLI)
     directory = Path(tempfile.mkdtemp(prefix="linxira-gaming-setup-"))
     try:
-        _run([
+        command = [
             resolved,
             "plan",
             "--catalog",
             str(catalog_path),
             "--bundle",
-            GAMING_BUNDLE,
-            "--accept-license",
-            "steam",
-            "--output-dir",
-            str(directory),
-        ], timeout=30)
+            bundle_id,
+        ]
+        for license_id in accept_license_ids:
+            command.extend(["--accept-license", license_id])
+        command.extend(["--output-dir", str(directory)])
+        _run(command, timeout=30)
         plan = _document(directory / "request-plan.json", "gaming setup plan")
         targets = plan.get("directPackageTargets")
         if not isinstance(targets, list) or not targets or not all(
@@ -87,6 +97,18 @@ def plan_setup(
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         raise
+
+
+def plan_setup(
+    catalog_path: Path = CATALOG_PATH,
+) -> SetupTransaction:
+    return plan_bundle(GAMING_BUNDLE, BUNDLE_LICENSES[GAMING_BUNDLE], catalog_path)
+
+
+def plan_android_setup(
+    catalog_path: Path = CATALOG_PATH,
+) -> SetupTransaction:
+    return plan_bundle(ANDROID_BUNDLE, BUNDLE_LICENSES[ANDROID_BUNDLE], catalog_path)
 
 
 def discard_setup(transaction: SetupTransaction) -> None:
