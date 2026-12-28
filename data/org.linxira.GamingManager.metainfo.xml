@@ -7,7 +7,7 @@
   <project_license>MIT</project_license>
   <launchable type="desktop-id">org.linxira.GamingManager.desktop</launchable>
   <description>
-    <p>Linxira Gaming Manager deploys a reviewed Steam and compatibility environment through an immutable package plan, discovers Steam libraries and imported games, reports installed tools, launches games with fixed argument arrays, creates explicit restic backups, and manages the Waydroid Android runtime used by Zeta accessibility automation.</p>
+    <p>Linxira Gaming Manager deploys a reviewed Steam and compatibility environment through an immutable package plan, discovers Steam libraries and imported games, reports installed tools, launches games with fixed argument arrays, creates explicit restic backups, and manages the Waydroid Android runtime used by Zeta accessibility automation. The Android panel also offers opt-in ADB root mode for fixed linxira-android operations and installation/enabling of the fixed-operation Linxira Companion accessibility and notification helper.</p>
     <p>Library, launch, backup and Android control operations run as the signed-in user. Gaming and Android package setup request administrator authorization only for fixed catalog-bound Linxira Components transactions; Android image initialization uses fixed Waydroid and systemd commands after explicit confirmation.</p>
   </description>
   <url type="homepage">https://linxira.github.io/</url>
@@ -17,7 +17,7 @@
   <developer id="org.linxira">
     <name>Linxira OS</name>
   </developer>
-  <releases><release version="0.4.0" date="2026-12-28" /><release version="0.3.2" date="2026-12-05" /><release version="0.3.1" date="2026-10-24" />
+  <releases><release version="0.5.0" date="2026-12-28" /><release version="0.4.0" date="2026-12-28" /><release version="0.3.2" date="2026-12-05" /><release version="0.3.1" date="2026-10-24" />
     <release version="0.3.0" date="2026-07-26" />
   </releases>
   <content_rating type="oars-1.1" />

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any
 import xml.etree.ElementTree as ET
 
@@ -20,6 +23,26 @@ PKEXEC_BIN = "/usr/bin/pkexec"
 ANDROID_BUNDLE = "bundle-android-runtime"
 UI_DUMP_PATH = "/sdcard/linxira_ui.xml"
 ANDROID_SESSION_PORT = 5555
+
+COMPANION_PACKAGE = "org.linxira.companion"
+COMPANION_ACCESSIBILITY_SERVICE = f"{COMPANION_PACKAGE}/.LinxiraAccessibilityService"
+COMPANION_NOTIFICATION_LISTENER = f"{COMPANION_PACKAGE}/.LinxiraNotificationListener"
+COMPANION_PROVIDER_URI = "content://org.linxira.companion.api"
+COMPANION_APK_PATH = Path("/usr/share/linxira/gaming-manager/linxira-android-companion.apk")
+COMPANION_APK_ENV = "LINXIRA_ANDROID_COMPANION_APK"
+COMPANION_METHODS = frozenset({
+    "status", "dump", "current", "tap", "swipe", "click_text", "click_id",
+    "global", "notifications",
+})
+GLOBAL_ACTIONS = frozenset({
+    "BACK", "HOME", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS",
+})
+MAGISK_PACKAGES = frozenset({
+    "com.topjohnwu.magisk",
+    "io.github.huskydg.magisk",
+    "com.huskydg.magisk",
+})
+_RESOURCE_ID = re.compile(r"^[A-Za-z0-9_.:/$-]{1,200}$")
 
 Runner = Callable[..., subprocess.CompletedProcess[bytes]]
 
@@ -121,6 +144,36 @@ def _validate_coord(value: int, label: str) -> int:
     return value
 
 
+def _validate_text(value: str, label: str, maximum: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+        raise ValueError(f"Invalid Android {label}")
+    if any(ord(character) < 32 for character in value):
+        raise ValueError(f"Invalid Android {label}")
+    return value
+
+
+def _component_name(value: str) -> str:
+    package, _, component = value.partition("/")
+    if not package or not component:
+        return value
+    if component.startswith("."):
+        component = package + component
+    return f"{package}/{component}"
+
+
+def _component_enabled(entries: list[str], expected: str) -> bool:
+    target = _component_name(expected)
+    return any(_component_name(entry) == target for entry in entries)
+
+
+def companion_apk_path() -> Path:
+    override = os.environ.get(COMPANION_APK_ENV)
+    path = Path(override) if override else COMPANION_APK_PATH
+    if path.suffix.lower() != ".apk" or not path.is_file():
+        raise AndroidError(f"Android companion APK is unavailable: {path}")
+    return path
+
+
 def parse_waydroid_status(text: str) -> WaydroidStatus:
     fields: dict[str, str] = {}
     for line in text.splitlines():
@@ -196,11 +249,13 @@ class AdbClient:
         adb: str | None = None,
         runner: Runner | None = None,
         timeout: int = 20,
+        sleep: Callable[[float], None] | None = None,
     ):
         self.serial = _validate_serial(serial)
         self.adb = adb or shutil.which("adb") or ADB_BIN
         self.runner = runner
         self.timeout = timeout
+        self._sleep = sleep or time.sleep
 
     def _invoke(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[bytes]:
         if any(not isinstance(item, str) or "\x00" in item for item in args):
@@ -260,19 +315,269 @@ class AdbClient:
         identity = self._shell_text("id")
         match = re.search(r"uid=(\d+)", identity)
         shell_uid = int(match.group(1)) if match else None
-        su_output = self._shell("which", "su", check=False)
-        su_present = bool(_decode(su_output.stdout).strip()) if su_output.returncode == 0 else False
+        su_result = self._shell("which", "su", check=False)
+        su_text = _decode(su_result.stdout).strip() if su_result.returncode == 0 else ""
+        magisk_result = self._shell("which", "magisk", check=False)
+        magisk_text = _decode(magisk_result.stdout).strip() if magisk_result.returncode == 0 else ""
+        package_result = self._shell("pm", "list", "packages", check=False)
+        packages = set()
+        if package_result.returncode == 0:
+            for line in _decode(package_result.stdout).splitlines():
+                if line.startswith("package:"):
+                    packages.add(line[len("package:"):].strip())
+        magisk_package = sorted(packages & MAGISK_PACKAGES)
         debuggable = self._shell_text("getprop", "ro.debuggable")
         build_tags = self._shell_text("getprop", "ro.build.tags")
+        shell_is_root = shell_uid == 0
         return {
             "identity": identity,
             "shell_uid": shell_uid,
-            "shell_is_root": shell_uid == 0,
-            "su_present": su_present,
+            "shell_is_root": shell_is_root,
+            "su_present": bool(su_text),
+            "su_path": su_text or None,
+            "magisk_present": bool(magisk_text or magisk_package),
+            "magisk_path": magisk_text or None,
+            "magisk_package": magisk_package[0] if magisk_package else None,
             "debuggable": debuggable == "1",
             "build_tags": build_tags,
-            "adb_root_capable": shell_uid == 0 or debuggable == "1",
+            "adb_root_capable": shell_is_root or debuggable == "1",
+            "adb_root_active": shell_is_root,
+            "root_backend": "adb-root" if shell_is_root else (
+                "magisk" if (magisk_text or magisk_package) else ("su" if su_text else "none")
+            ),
         }
+
+    def _wait_for_root_state(self, expected: bool) -> dict[str, Any]:
+        last_error = None
+        for _ in range(12):
+            try:
+                status = self.root_status()
+                if status["shell_is_root"] is expected:
+                    return status
+            except AndroidError as error:
+                last_error = error
+            self._sleep(0.5)
+        target = "root" if expected else "non-root"
+        detail = f" ({last_error})" if last_error else ""
+        if expected:
+            raise AndroidError(
+                "ADB did not switch to root; enable Developer options > Rooted debugging "
+                f"in Android and retry{detail}"
+            )
+        raise AndroidError(f"ADB did not return to {target} shell{detail}")
+
+    def root_enable(self) -> dict[str, Any]:
+        current = self.root_status()
+        if current["shell_is_root"]:
+            return current
+        if not current["debuggable"]:
+            raise AndroidError("Android image does not allow ADB root (ro.debuggable != 1)")
+        result = self._invoke(["root"], check=False)
+        output = (_decode(result.stdout) + "\n" + _decode(result.stderr)).strip()
+        lowered = output.lower()
+        if "cannot run as root" in lowered or "production builds" in lowered:
+            raise AndroidError(
+                "ADB root is disabled by the Android image; enable Developer options > "
+                "Rooted debugging and retry"
+            )
+        if result.returncode != 0:
+            raise AndroidCommandError(
+                output or "ADB root was rejected by Android",
+                returncode=result.returncode,
+                stderr=_decode(result.stderr),
+            )
+        return self._wait_for_root_state(True)
+
+    def root_disable(self) -> dict[str, Any]:
+        current = self.root_status()
+        if not current["shell_is_root"]:
+            return current
+        result = self._invoke(["unroot"], check=False)
+        output = (_decode(result.stdout) + "\n" + _decode(result.stderr)).strip()
+        if result.returncode != 0:
+            raise AndroidCommandError(
+                output or "ADB unroot failed",
+                returncode=result.returncode,
+                stderr=_decode(result.stderr),
+            )
+        return self._wait_for_root_state(False)
+
+    def force_stop(self, package: str) -> dict[str, Any]:
+        package = _validate_package(package)
+        result = self._shell("am", "force-stop", package)
+        return {"package": package, "result": _decode(result.stdout).strip()}
+
+    def _notification_listeners(self) -> list[str]:
+        raw = self._shell_text(
+            "settings", "get", "secure", "enabled_notification_listeners", check=False
+        )
+        return [item for item in raw.split(":") if item and item != "null"]
+
+    def _companion_installed_path(self) -> str | None:
+        result = self._shell("pm", "path", COMPANION_PACKAGE, check=False)
+        if result.returncode != 0:
+            return None
+        for line in _decode(result.stdout).splitlines():
+            if line.startswith("package:"):
+                return line[len("package:"):].strip()
+        return None
+
+    def companion_call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
+        if method not in COMPANION_METHODS:
+            raise ValueError("Unsupported companion method")
+        raw = json.dumps(payload or {}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(raw) > 20000:
+            raise ValueError("Companion request is too large")
+        argument = base64.urlsafe_b64encode(raw).decode("ascii")
+        command = (
+            f"content call --uri {COMPANION_PROVIDER_URI} "
+            f"--method {method} --arg {argument}"
+        )
+        result = self._invoke(["shell", command], check=False)
+        stdout = _decode(result.stdout)
+        stderr = _decode(result.stderr)
+        marker = "json="
+        position = stdout.find(marker)
+        if position < 0:
+            detail = stderr.strip() or stdout.strip() or f"exit code {result.returncode}"
+            raise AndroidCommandError(
+                f"Companion provider is unavailable: {detail}",
+                returncode=result.returncode,
+                stderr=stderr,
+            )
+        encoded = stdout[position + len(marker):].strip()
+        if encoded.endswith("}]"):
+            encoded = encoded[:-2]
+        try:
+            document = json.loads(encoded)
+        except json.JSONDecodeError as error:
+            raise AndroidError("Companion returned invalid JSON") from error
+        if not isinstance(document, dict):
+            raise AndroidError("Companion returned an invalid response")
+        if document.get("ok") is False:
+            raise AndroidError(str(document.get("error") or "Companion operation failed"))
+        if "data" not in document:
+            raise AndroidError("Companion response is missing data")
+        return document["data"]
+
+    def companion_status(self) -> dict[str, Any]:
+        installed_path = self._companion_installed_path()
+        accessibility = self.accessibility_status()
+        listeners = self._notification_listeners()
+        status = {
+            "package": COMPANION_PACKAGE,
+            "installed": installed_path is not None,
+            "installed_path": installed_path,
+            "accessibility_enabled": _component_enabled(
+                accessibility["enabled_services"], COMPANION_ACCESSIBILITY_SERVICE
+            ),
+            "notification_listener_enabled": _component_enabled(
+                listeners, COMPANION_NOTIFICATION_LISTENER
+            ),
+            "provider": None,
+            "provider_error": None,
+        }
+        if installed_path is not None:
+            try:
+                status["provider"] = self.companion_call("status")
+            except AndroidError as error:
+                status["provider_error"] = str(error)
+        return status
+
+    def companion_ui_dump(self, max_nodes: int = 500) -> dict[str, Any]:
+        if isinstance(max_nodes, bool) or not isinstance(max_nodes, int) or not 1 <= max_nodes <= 2000:
+            raise ValueError("Invalid UI node limit")
+        return self.companion_call("dump", {"max_nodes": max_nodes})
+
+    def companion_current(self) -> dict[str, Any]:
+        return self.companion_call("current")
+
+    def companion_tap(self, x: int, y: int) -> dict[str, Any]:
+        x = _validate_coord(x, "x")
+        y = _validate_coord(y, "y")
+        return self.companion_call("tap", {"x": x, "y": y})
+
+    def companion_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> dict[str, Any]:
+        x1 = _validate_coord(x1, "x1")
+        y1 = _validate_coord(y1, "y1")
+        x2 = _validate_coord(x2, "x2")
+        y2 = _validate_coord(y2, "y2")
+        if isinstance(duration_ms, bool) or not isinstance(duration_ms, int) or not 1 <= duration_ms <= 60000:
+            raise ValueError("Invalid swipe duration")
+        return self.companion_call(
+            "swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration": duration_ms}
+        )
+
+    def companion_click_text(self, text: str) -> dict[str, Any]:
+        text = _validate_text(text, "text", 500)
+        return self.companion_call("click_text", {"text": text})
+
+    def companion_click_id(self, resource_id: str) -> dict[str, Any]:
+        if not isinstance(resource_id, str) or not _RESOURCE_ID.fullmatch(resource_id):
+            raise ValueError("Invalid Android resource id")
+        return self.companion_call("click_id", {"resource_id": resource_id})
+
+    def companion_global(self, action: str) -> dict[str, Any]:
+        if action not in GLOBAL_ACTIONS:
+            raise ValueError("Unsupported Android global action")
+        return self.companion_call("global", {"action": action})
+
+    def companion_notifications(self) -> dict[str, Any]:
+        return self.companion_call("notifications")
+
+    def install_companion(self, apk_path: Path | None = None) -> dict[str, Any]:
+        apk = Path(apk_path) if apk_path is not None else companion_apk_path()
+        if apk.suffix.lower() != ".apk" or not apk.is_file():
+            raise AndroidError(f"Android companion APK is unavailable: {apk}")
+        result = self._invoke(["install", "-r", "-g", str(apk)], check=False)
+        output = (_decode(result.stdout) + "\n" + _decode(result.stderr)).strip()
+        if result.returncode != 0 or "Success" not in output:
+            raise AndroidCommandError(
+                output or "Companion APK installation failed",
+                returncode=result.returncode,
+                stderr=_decode(result.stderr),
+            )
+        installed_path = self._companion_installed_path()
+        if installed_path is None:
+            raise AndroidError("Companion APK installation was not confirmed")
+        return {
+            "package": COMPANION_PACKAGE,
+            "installed": True,
+            "installed_path": installed_path,
+            "apk": str(apk),
+            "output": output,
+        }
+
+    def enable_companion(self) -> dict[str, Any]:
+        if self._companion_installed_path() is None:
+            raise AndroidError("Linxira Android companion is not installed")
+        self.enable_accessibility_service(COMPANION_ACCESSIBILITY_SERVICE)
+        self._shell("cmd", "notification", "allow_listener", COMPANION_NOTIFICATION_LISTENER)
+        return self.companion_status()
+
+    def disable_companion(self) -> dict[str, Any]:
+        accessibility = self.accessibility_status()
+        remaining_services = [
+            entry for entry in accessibility["enabled_services"]
+            if _component_name(entry) != _component_name(COMPANION_ACCESSIBILITY_SERVICE)
+        ]
+        self._shell(
+            "settings", "put", "secure", "enabled_accessibility_services",
+            ":".join(remaining_services),
+        )
+        self._shell(
+            "settings", "put", "secure", "accessibility_enabled",
+            "1" if remaining_services else "0",
+        )
+        remaining_listeners = [
+            entry for entry in self._notification_listeners()
+            if _component_name(entry) != _component_name(COMPANION_NOTIFICATION_LISTENER)
+        ]
+        self._shell(
+            "settings", "put", "secure", "enabled_notification_listeners",
+            ":".join(remaining_listeners),
+        )
+        return self.companion_status()
 
     def accessibility_status(self) -> dict[str, Any]:
         raw_services = self._shell_text("settings", "get", "secure", "enabled_accessibility_services")
@@ -594,6 +899,7 @@ def full_status(
             "root": client.root_status(),
             "accessibility": client.accessibility_status(),
             "current_activity": client.current_activity(),
+            "companion": client.companion_status(),
         }
     except AndroidError as error:
         result["errors"].append(f"android: {error}")

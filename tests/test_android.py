@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
@@ -8,9 +9,13 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 from linxira_gaming_manager import android_cli
 from linxira_gaming_manager.android import (
+    COMPANION_ACCESSIBILITY_SERVICE,
+    COMPANION_NOTIFICATION_LISTENER,
+    COMPANION_PACKAGE,
     PKEXEC_BIN,
     SYSTEMCTL_BIN,
     WAYDROID_BIN,
@@ -176,6 +181,9 @@ class AdbClientTests(unittest.TestCase):
         self.assertTrue(root["shell_is_root"])
         self.assertTrue(root["su_present"])
         self.assertTrue(root["adb_root_capable"])
+        self.assertTrue(root["adb_root_active"])
+        self.assertEqual(root["root_backend"], "adb-root")
+        self.assertFalse(root["magisk_present"])
         self.assertGreater(len(calls), 5)
 
     def test_enable_accessibility_service_merges_and_validates(self):
@@ -363,6 +371,184 @@ class AdbClientTests(unittest.TestCase):
         self.assertEqual(report["errors"], [])
 
 
+    def test_root_enable_and_disable_use_opt_in_adb_root(self):
+        state = {"root": False, "debuggable": "1"}
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if command[-1] == "root":
+                state["root"] = True
+                return result(stdout="restarting adbd as root\n")
+            if command[-1] == "unroot":
+                state["root"] = False
+                return result(stdout="restarting adbd as non root\n")
+            if command[-2:] == ["shell", "id"]:
+                return result(
+                    stdout=(
+                        "uid=0(root) gid=0(root)\n" if state["root"]
+                        else "uid=2000(shell) gid=2000(shell)\n"
+                    )
+                )
+            if command[-3:] == ["shell", "which", "su"]:
+                return result(code=1)
+            if command[-3:] == ["shell", "which", "magisk"]:
+                return result(code=1)
+            if command[-2:] == ["getprop", "ro.debuggable"]:
+                return result(stdout=state["debuggable"] + "\n")
+            if command[-2:] == ["getprop", "ro.build.tags"]:
+                return result(stdout="test-keys\n")
+            return result()
+
+        client = AdbClient(
+            "emulator-5554", adb="/usr/bin/adb", runner=run, sleep=lambda _: None
+        )
+        enabled = client.root_enable()
+        self.assertTrue(enabled["shell_is_root"])
+        self.assertTrue(enabled["adb_root_active"])
+        self.assertIn(["root"], [call[-1:] for call in calls])
+        disabled = client.root_disable()
+        self.assertFalse(disabled["shell_is_root"])
+        self.assertFalse(disabled["adb_root_active"])
+        self.assertIn(["unroot"], [call[-1:] for call in calls])
+
+        state["debuggable"] = "0"
+        state["root"] = False
+        with self.assertRaisesRegex(AndroidError, "ro.debuggable"):
+            client.root_enable()
+
+        state["debuggable"] = "1"
+
+        def rejected(command, **kwargs):
+            if command[-1] == "root":
+                return result(stderr="adbd cannot run as root in production builds\n", code=1)
+            return run(command, **kwargs)
+
+        with self.assertRaisesRegex(AndroidError, "ADB root"):
+            AdbClient(
+                "emulator-5554", adb="/usr/bin/adb", runner=rejected, sleep=lambda _: None
+            ).root_enable()
+
+    def test_companion_call_encodes_json_and_parses_bundle(self):
+        calls = []
+        json_payload = json.dumps({"ok": True, "data": {"count": 1, "nodes": [{"text": "Daily"}]}})
+
+        def run(command, **kwargs):
+            calls.append((command, kwargs))
+            return result(stdout="Result: Bundle[{json=" + json_payload + "}]\n")
+
+        client = AdbClient("emulator-5554", adb="/usr/bin/adb", runner=run)
+        data = client.companion_ui_dump()
+        self.assertEqual(data["nodes"][0]["text"], "Daily")
+        command = calls[0][0]
+        self.assertEqual(command[:4], ["/usr/bin/adb", "-s", "emulator-5554", "shell"])
+        self.assertIn("--method dump", command[4])
+        self.assertIn("--uri content://org.linxira.companion.api", command[4])
+        encoded = command[4].rsplit("--arg ", 1)[1]
+        decoded = json.loads(base64.urlsafe_b64decode(encoded.encode("ascii")))
+        self.assertEqual(decoded, {"max_nodes": 500})
+        self.assertFalse(calls[0][1]["shell"])
+
+        def provider_error(command, **kwargs):
+            return result(stdout='Result: Bundle[{json={"ok":false,"error":"service not connected"}}]\n')
+
+        with self.assertRaisesRegex(AndroidError, "service not connected"):
+            AdbClient("emulator-5554", adb="/usr/bin/adb", runner=provider_error).companion_ui_dump()
+        with self.assertRaises(ValueError):
+            client.companion_call("shell", {})
+
+    def test_companion_status_install_enable_and_disable(self):
+        state = {
+            "installed": False,
+            "a11y": "com.example/.Other",
+            "listeners": "com.example/.Listener",
+            "enabled": "1",
+        }
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if "pm" in command and "path" in command and COMPANION_PACKAGE in command:
+                if state["installed"]:
+                    return result(stdout="package:/data/app/org.linxira.companion/base.apk\n")
+                return result(code=1)
+            if "install" in command:
+                state["installed"] = True
+                return result(stdout="Performing Streamed Install\nSuccess\n")
+            if command[-4:] == ["settings", "get", "secure", "enabled_accessibility_services"]:
+                return result(stdout=state["a11y"] + "\n")
+            if command[-4:] == ["settings", "get", "secure", "accessibility_enabled"]:
+                return result(stdout=state["enabled"] + "\n")
+            if command[-4:] == ["settings", "get", "secure", "enabled_notification_listeners"]:
+                return result(stdout=state["listeners"] + "\n")
+            if "put" in command and "enabled_accessibility_services" in command:
+                state["a11y"] = command[-1]
+                return result()
+            if "put" in command and "accessibility_enabled" in command:
+                state["enabled"] = command[-1]
+                return result()
+            if "put" in command and "enabled_notification_listeners" in command:
+                state["listeners"] = command[-1]
+                return result()
+            if "allow_listener" in command:
+                state["listeners"] = state["listeners"] + ":" + command[-1]
+                return result()
+            if command and "content call" in command[-1]:
+                if state["installed"]:
+                    payload = json.dumps({
+                        "ok": True,
+                        "data": {
+                            "package": COMPANION_PACKAGE,
+                            "version": 1,
+                            "accessibility_connected": True,
+                            "notification_listener_connected": True,
+                        },
+                    })
+                    return result(stdout="Result: Bundle[{json=" + payload + "}]\n")
+                return result(stderr="provider unavailable\n", code=1)
+            return result()
+
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / "companion.apk"
+            apk.write_bytes(b"PK")
+            client = AdbClient("emulator-5554", adb="/usr/bin/adb", runner=run)
+            before = client.companion_status()
+            self.assertFalse(before["installed"])
+            installed = client.install_companion(apk)
+            self.assertTrue(installed["installed"])
+            enabled = client.enable_companion()
+            self.assertTrue(enabled["accessibility_enabled"])
+            self.assertTrue(enabled["notification_listener_enabled"])
+            self.assertTrue(enabled["provider"]["accessibility_connected"])
+            disabled = client.disable_companion()
+            self.assertFalse(disabled["accessibility_enabled"])
+            self.assertFalse(disabled["notification_listener_enabled"])
+            self.assertNotIn("LinxiraAccessibilityService", state["a11y"])
+            self.assertNotIn("LinxiraNotificationListener", state["listeners"])
+            with mock.patch.dict("os.environ", {}, clear=True):
+                with self.assertRaises(AndroidError):
+                    client.install_companion()
+
+    def test_companion_validation_and_force_stop(self):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return result(stdout="ok\n")
+
+        client = AdbClient("emulator-5554", adb="/usr/bin/adb", runner=run)
+        self.assertEqual(client.force_stop("com.example.daily")["package"], "com.example.daily")
+        self.assertIn("force-stop", calls[-1])
+        with self.assertRaises(ValueError):
+            client.companion_click_text("")
+        with self.assertRaises(ValueError):
+            client.companion_click_id("com.example:id/bad;rm")
+        with self.assertRaises(ValueError):
+            client.companion_global("SHELL")
+        with self.assertRaises(ValueError):
+            client.force_stop("com.example;reboot")
+
+
 class ProvisioningTests(unittest.TestCase):
     def test_provision_commands_are_fixed_and_explicit(self):
         commands = provision_commands()
@@ -423,6 +609,48 @@ class CliTests(unittest.TestCase):
 
 
 class AndroidSafetyTests(unittest.TestCase):
+    def test_cli_routes_root_and_companion_commands_as_json(self):
+        fake = mock.Mock()
+        fake.root_enable.return_value = {"shell_is_root": True}
+        fake.companion_status.return_value = {"installed": True}
+        fake.companion_click_text.return_value = {"clicked": True}
+        fake.companion_global.return_value = {"result": True}
+        fake.companion_ui_dump.return_value = {"count": 0}
+        with mock.patch.object(android_cli, "connect_waydroid", return_value=fake):
+            for argv, key in (
+                (["root-enable"], "shell_is_root"),
+                (["companion", "status"], "installed"),
+                (["click-text", "Daily"], "clicked"),
+                (["global", "HOME"], "result"),
+                (["ui", "--backend", "companion"], "count"),
+            ):
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    code = android_cli.main(argv)
+                self.assertEqual(code, 0, argv)
+                document = json.loads(buffer.getvalue())
+                self.assertTrue(document["ok"])
+                self.assertIn(key, document["data"])
+
+    def test_companion_apk_is_packaged_and_contains_fixed_components(self):
+        root = Path(__file__).parents[1]
+        apk = root / "data/linxira-android-companion.apk"
+        self.assertTrue(apk.is_file())
+        with zipfile.ZipFile(apk) as archive:
+            names = set(archive.namelist())
+            self.assertIn("AndroidManifest.xml", names)
+            self.assertIn("classes.dex", names)
+            self.assertIn("resources.arsc", names)
+            self.assertIn("res/xml/accessibility_service_config.xml", names)
+            manifest = archive.read("AndroidManifest.xml")
+            self.assertIn(COMPANION_PACKAGE.encode("utf-16le"), manifest)
+            self.assertIn("LinxiraAccessibilityService".encode("utf-16le"), manifest)
+            self.assertIn("LinxiraNotificationListener".encode("utf-16le"), manifest)
+            self.assertIn("CompanionProvider".encode("utf-16le"), manifest)
+            dex = archive.read("classes.dex")
+            self.assertIn(COMPANION_PACKAGE.encode(), dex)
+            self.assertIn(b"LinxiraAccessibilityService", dex)
+
     def test_android_sources_do_not_use_shell_or_privileged_packages(self):
         root = Path(__file__).parents[1] / "src/linxira_gaming_manager"
         for name in ("android.py", "android_cli.py", "app.py"):

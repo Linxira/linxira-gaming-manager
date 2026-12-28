@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from .android import (
     ANDROID_BUNDLE,
+    connect_waydroid,
     full_status,
     provision_android,
     waydroid_session_commands,
@@ -79,6 +80,21 @@ class AndroidInitThread(QThread):
             self.failed.emit(str(error))
 
 
+class AndroidActionThread(QThread):
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, action, parent=None):
+        super().__init__(parent)
+        self.action = action
+
+    def run(self):
+        try:
+            self.succeeded.emit(self.action())
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
 class SetupApplyThread(QThread):
     succeeded = Signal(str)
     failed = Signal(str)
@@ -102,6 +118,8 @@ class GamingWindow(QMainWindow):
         self.setup_plan_worker = None
         self.setup_apply_worker = None
         self.android_init_worker = None
+        self.android_action_worker = None
+        self.android_action_label = "Android action"
         self.android_status = None
         self._setup_kind = "gaming"
         self.game_processes = {}
@@ -116,7 +134,8 @@ class GamingWindow(QMainWindow):
 
     def closeEvent(self, event):
         workers = (
-            self.setup_plan_worker, self.setup_apply_worker, self.android_init_worker
+            self.setup_plan_worker, self.setup_apply_worker, self.android_init_worker,
+            self.android_action_worker,
         )
         if (
             self.game_processes
@@ -220,6 +239,24 @@ class GamingWindow(QMainWindow):
         controls.addWidget(show_ui)
         controls.addStretch()
         layout.addLayout(controls)
+        advanced = QHBoxLayout()
+        root_enable = QPushButton("Enable root")
+        root_enable.clicked.connect(self.enable_android_root)
+        root_disable = QPushButton("Disable root")
+        root_disable.clicked.connect(self.disable_android_root)
+        companion_install = QPushButton("Install companion")
+        companion_install.clicked.connect(self.install_android_companion)
+        companion_enable = QPushButton("Enable companion")
+        companion_enable.clicked.connect(self.enable_android_companion)
+        companion_disable = QPushButton("Disable companion")
+        companion_disable.clicked.connect(self.disable_android_companion)
+        advanced.addWidget(root_enable)
+        advanced.addWidget(root_disable)
+        advanced.addStretch()
+        advanced.addWidget(companion_install)
+        advanced.addWidget(companion_enable)
+        advanced.addWidget(companion_disable)
+        layout.addLayout(advanced)
         return page
 
     def _tab_changed(self, index):
@@ -253,12 +290,116 @@ class GamingWindow(QMainWindow):
             self.android_table.setItem(index, 1, QTableWidgetItem(value))
         host = status.get("host", {})
         if host.get("waydroid_ready"):
-            self.android_summary.setText("Waydroid host requirements are satisfied")
+            summary = "Waydroid host requirements are satisfied"
         else:
             missing = host.get("missing_for_waydroid", [])
-            self.android_summary.setText(
+            summary = (
                 "Missing Android requirements: " + (", ".join(missing) if missing else "unknown")
             )
+        android = status.get("android") or {}
+        root = android.get("root") or {}
+        companion = android.get("companion") or {}
+        if root:
+            summary += f" | ADB root: {'on' if root.get('adb_root_active') else 'off'}"
+        if companion:
+            if not companion.get("installed"):
+                summary += " | Companion: not installed"
+            else:
+                provider = companion.get("provider") or {}
+                summary += (
+                    " | Companion: "
+                    + ("connected" if provider.get("accessibility_connected") else "not connected")
+                )
+        self.android_summary.setText(summary)
+
+    def _run_android_action(self, label, action):
+        self.android_action_label = label
+        self.android_summary.setText(f"{label}...")
+        self.android_action_worker = AndroidActionThread(action, self)
+        self.android_action_worker.succeeded.connect(self._android_action_finished)
+        self.android_action_worker.failed.connect(self._android_action_failed)
+        self.android_action_worker.finished.connect(self._android_action_done)
+        self.android_action_worker.start()
+
+    def _android_action_finished(self, _result):
+        self.refresh_android()
+        QMessageBox.information(
+            self, "Android runtime", f"{self.android_action_label} completed."
+        )
+
+    def _android_action_failed(self, message):
+        self.refresh_android()
+        QMessageBox.warning(
+            self, "Android runtime", f"{self.android_action_label} failed: {message}"
+        )
+
+    def _android_action_done(self):
+        self.android_action_worker.deleteLater()
+        self.android_action_worker = None
+
+    def _confirm_android_action(self, title, text):
+        answer = QMessageBox.question(
+            self,
+            title,
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def enable_android_root(self):
+        if not self._confirm_android_action(
+            "Enable Android root mode",
+            "Enable ADB root mode?\n\nThis restarts Android ADB as root until Waydroid "
+            "restarts or you disable it. linxira-android, including Zeta, can then use only "
+            "its fixed operations inside Android with root access; no arbitrary shell is "
+            "exposed. The image must allow rooted debugging.",
+        ):
+            return
+        self._run_android_action("Enable Android root", lambda: connect_waydroid().root_enable())
+
+    def disable_android_root(self):
+        if not self._confirm_android_action(
+            "Disable Android root mode",
+            "Restore the non-root Android ADB shell?",
+        ):
+            return
+        self._run_android_action("Disable Android root", lambda: connect_waydroid().root_disable())
+
+    def install_android_companion(self):
+        if not self._confirm_android_action(
+            "Install Android companion",
+            "Install the packaged Linxira Companion APK into Android?\n\nThis installs the "
+            "fixed-operation accessibility and notification helper only; its services are "
+            "not enabled until you confirm again.",
+        ):
+            return
+        self._run_android_action(
+            "Install Android companion", lambda: connect_waydroid().install_companion()
+        )
+
+    def enable_android_companion(self):
+        if not self._confirm_android_action(
+            "Enable Android companion",
+            "Enable the Linxira Companion accessibility and notification listener?\n\n"
+            "This allows linxira-android, including Zeta, to read the visible UI and active "
+            "notifications and invoke only the fixed companion operations.",
+        ):
+            return
+        self._run_android_action(
+            "Enable Android companion", lambda: connect_waydroid().enable_companion()
+        )
+
+    def disable_android_companion(self):
+        if not self._confirm_android_action(
+            "Disable Android companion",
+            "Disable the Linxira Companion accessibility and notification services? "
+            "The app remains installed.",
+        ):
+            return
+        self._run_android_action(
+            "Disable Android companion", lambda: connect_waydroid().disable_companion()
+        )
 
     def plan_android_setup(self):
         answer = QMessageBox.question(

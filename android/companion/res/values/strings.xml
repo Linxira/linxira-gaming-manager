@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Linxira Companion</string>
+    <string name="accessibility_service_label">Linxira Companion accessibility</string>
+    <string name="accessibility_service_description">Fixed-operation accessibility service for Linxira OS and Zeta automation. Reads UI hierarchy and performs only allow-listed fixed actions; no arbitrary commands or shell are accepted.</string>
+    <string name="notification_listener_label">Linxira Companion notifications</string>
+</resources>

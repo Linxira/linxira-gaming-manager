@@ -20,3 +20,12 @@ class MetadataTests(unittest.TestCase):
         desktop = (ROOT / "data/org.linxira.GamingManager.desktop").read_text(encoding="utf-8")
         self.assertIn("Exec=linxira-gaming-manager", desktop)
         self.assertNotIn("Terminal=true", desktop)
+
+    def test_android_skill_and_companion_assets_are_present(self):
+        skill = ROOT / "agent/skills/linxira-android/SKILL.md"
+        text = skill.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: linxira-android\n"))
+        self.assertIn("linxira-android root-enable", text)
+        self.assertIn("companion install", text)
+        self.assertTrue((ROOT / "scripts/build-android-companion.py").is_file())
+        self.assertTrue((ROOT / "android/companion/linxira-companion.keystore").is_file())

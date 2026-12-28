@@ -39,8 +39,24 @@ Gaming Manager owns the optional Waydroid runtime workflow:
 - `linxira-android` is the fixed-operation JSON CLI for Zeta. It discovers the
   Waydroid session address, connects ADB and exposes UI hierarchy, tap/swipe/key
   input, app listing/launching, notifications, accessibility status/enabling,
-  screenshots and root/su status. It intentionally has no arbitrary shell or
-  arbitrary root command.
+  screenshots and root/su/Magisk status. It intentionally has no arbitrary shell
+  or arbitrary root command.
+- **Opt-in Android ADB root mode**: `linxira-android root-enable` switches
+  Android's ADB daemon to root when the Waydroid image allows rooted debugging
+  (`ro.debuggable=1`); `root-disable` restores the non-root shell. Root mode is
+  temporary and fixed-operation only, with no arbitrary Android or host root
+  shell. Magisk/Kitsune presence is detected, but third-party root images are
+  not installed automatically.
+- **Linxira Companion APK** (`org.linxira.companion`): a first-party
+  fixed-operation helper packaged at
+  `/usr/share/linxira/gaming-manager/linxira-android-companion.apk`.
+  `companion install` installs only this packaged APK; `companion enable`
+  enables its accessibility service and notification listener after explicit
+  user confirmation. It provides UI tree dumps, node clicks by text/resource
+  id, allow-listed global actions, gestures and structured active notifications
+  through a shell/root-UID-checked ContentProvider. `companion disable` revokes
+  the services without uninstalling. The APK source and reproducible build
+  script live under `android/companion/` and `scripts/build-android-companion.py`.
 
 ```bash
 linxira-android capabilities
@@ -50,4 +66,18 @@ linxira-android accessibility
 linxira-android enable-accessibility com.example/.AutomationService
 linxira-android launch com.example.daily
 linxira-android notifications
+linxira-android root
+linxira-android root-enable
+linxira-android root-disable
+linxira-android companion status
+linxira-android companion install
+linxira-android companion enable
+linxira-android companion disable
+linxira-android click-text "Daily report"
+linxira-android global HOME
+linxira-android notifications --companion
 ```
+
+The packaged system skill is
+`/usr/share/linxira/agent/skills/linxira-android/SKILL.md`; system capability
+entries live in `/usr/share/linxira/agent/capabilities.json`.
